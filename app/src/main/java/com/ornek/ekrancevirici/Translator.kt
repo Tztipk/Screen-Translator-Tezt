@@ -7,6 +7,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 /** translate() arka plan iş parçacığında çağrılmalı. */
 class Translator(private val engine: String, private val source: String,
@@ -14,11 +17,13 @@ class Translator(private val engine: String, private val source: String,
     private val offline = if (engine == "mlkit") Translation.getClient(
         TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build()) else null
     private val cache = HashMap<String, String>()
+    private val pool = Executors.newFixedThreadPool(4)
 
     fun translate(texts: List<String>): List<String> {
         val missing = texts.filter { it !in cache }.distinct()
         missing.chunked(50).forEach { part ->
             val result = when (engine) {
+                "gfree" -> part.map { pool.submit(Callable { googleFree(it) }) }.map { it.get() }
                 "google" -> google(part)
                 "deepl" -> deepl(part)
                 else -> {
@@ -29,6 +34,26 @@ class Translator(private val engine: String, private val source: String,
             part.zip(result).forEach { cache[it.first] = it.second }
         }
         return texts.map { cache[it] ?: it }
+    }
+
+    // Resmî olmayan adres: anahtar istemez ama Google sınırlayabilir.
+    private fun googleFree(text: String): String {
+        val from = if (source == "zh") "zh-CN" else source
+        val c = URL("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=$from&tl=$target")
+            .openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 10000
+            c.readTimeout = 15000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            c.outputStream.use { it.write("q=${URLEncoder.encode(text, "UTF-8")}".toByteArray()) }
+            if (c.responseCode != 200) throw Exception("Google şu an yanıt vermiyor (${c.responseCode})")
+            val parts = JSONArray(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray(0)
+            return (0 until parts.length()).joinToString("") { parts.getJSONArray(it).getString(0) }
+        } finally {
+            c.disconnect()
+        }
     }
 
     private fun google(texts: List<String>): List<String> {
@@ -66,5 +91,5 @@ class Translator(private val engine: String, private val source: String,
         }
     }
 
-    fun close() { offline?.close() }
+    fun close() { pool.shutdown(); offline?.close() }
 }

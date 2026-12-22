@@ -61,7 +61,7 @@ class OverlayService : Service() {
             "zh" -> ChineseTextRecognizerOptions.Builder().build()
             else -> TextRecognizerOptions.DEFAULT_OPTIONS
         })
-        translator = Translator(prefs.getString("engine", "mlkit")!!, source,
+        translator = Translator(prefs.getString("engine", "gfree")!!, source,
             prefs.getString("target", "tr")!!, prefs.getString("key", "")!!)
         windows = getSystemService(WindowManager::class.java)
 
@@ -242,7 +242,7 @@ class OverlayService : Service() {
                     }
                     worker.execute {
                         val outcome = runCatching {
-                            translator.translate(blocks.map { it.text.replace('\n', ' ') })
+                            translator.translate(blocks.map { it.text.replace("-\n", "").replace('\n', ' ') })
                         }
                         handler.post {
                             if (!alive || run != generation) return@post

@@ -16,7 +16,8 @@ class MainActivity : Activity() {
         "Çince" to "zh", "Almanca" to "de", "Fransızca" to "fr", "İspanyolca" to "es")
     private val targets = listOf("Türkçe" to "tr", "İngilizce" to "en", "Almanca" to "de",
         "Fransızca" to "fr", "İspanyolca" to "es")
-    private val engines = listOf("Ücretsiz (cihazda)" to "mlkit", "Google Çeviri" to "google", "DeepL" to "deepl")
+    private val engines = listOf("Google (ücretsiz, anahtarsız)" to "gfree",
+        "Çevrimdışı (cihazda)" to "mlkit", "Google Cloud (anahtarlı)" to "google", "DeepL" to "deepl")
 
     private lateinit var source: Spinner
     private lateinit var target: Spinner
