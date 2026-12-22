@@ -8,36 +8,49 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
 
 /** translate() arka plan iş parçacığında çağrılmalı. */
 class Translator(private val engine: String, private val source: String,
                  private val target: String, private val key: String) {
-    private val offline = if (engine == "mlkit") Translation.getClient(
-        TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build()) else null
+    private val offlineClient = lazy { Translation.getClient(
+        TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build()) }
+    private var blockedUntil = 0L
     private val cache = HashMap<String, String>()
-    private val pool = Executors.newFixedThreadPool(4)
 
     fun translate(texts: List<String>): List<String> {
         val missing = texts.filter { it !in cache }.distinct()
         missing.chunked(50).forEach { part ->
             val result = when (engine) {
-                "gfree" -> part.map { pool.submit(Callable { googleFree(it) }) }.map { it.get() }
+                "gfree" -> {
+                    val online = if (System.currentTimeMillis() < blockedUntil) null
+                        else runCatching { googleFree(part) }.getOrNull()
+                    if (online == null) {
+                        // Google reddederse 5 dakika cihaz içi çeviriye geç; sonucu saklama.
+                        if (System.currentTimeMillis() >= blockedUntil)
+                            blockedUntil = System.currentTimeMillis() + 5 * 60_000
+                        val local = missing.zip(offline(missing)).toMap()
+                        return texts.map { cache[it] ?: local[it] ?: it }
+                    }
+                    online
+                }
+                "gemini" -> gemini(part)
                 "google" -> google(part)
                 "deepl" -> deepl(part)
-                else -> {
-                    Tasks.await(offline!!.downloadModelIfNeeded())
-                    part.map { Tasks.await(offline.translate(it)) }
-                }
+                else -> offline(part)
             }
             part.zip(result).forEach { cache[it.first] = it.second }
         }
         return texts.map { cache[it] ?: it }
     }
 
-    // Resmî olmayan adres: anahtar istemez ama Google sınırlayabilir.
-    private fun googleFree(text: String): String {
+    private fun offline(texts: List<String>): List<String> {
+        val client = offlineClient.value
+        Tasks.await(client.downloadModelIfNeeded())
+        return texts.map { Tasks.await(client.translate(it)) }
+    }
+
+    // Resmî olmayan adres. Bütün ekran tek istekte, her yazı ayrı satırda gider.
+    private fun googleFree(texts: List<String>): List<String> {
         val from = if (source == "zh") "zh-CN" else source
         val c = URL("https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=$from&tl=$target")
             .openConnection() as HttpURLConnection
@@ -47,13 +60,35 @@ class Translator(private val engine: String, private val source: String,
             c.readTimeout = 15000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            c.outputStream.use { it.write("q=${URLEncoder.encode(text, "UTF-8")}".toByteArray()) }
-            if (c.responseCode != 200) throw Exception("Google şu an yanıt vermiyor (${c.responseCode})")
+            val q = URLEncoder.encode(texts.joinToString("\n"), "UTF-8")
+            c.outputStream.use { it.write("q=$q".toByteArray()) }
+            if (c.responseCode != 200) throw Exception("Google ${c.responseCode}")
             val parts = JSONArray(c.inputStream.bufferedReader().use { it.readText() }).getJSONArray(0)
-            return (0 until parts.length()).joinToString("") { parts.getJSONArray(it).getString(0) }
+            val lines = (0 until parts.length())
+                .joinToString("") { parts.getJSONArray(it).getString(0) }.split("\n")
+            if (lines.size != texts.size) throw Exception("Eksik yanıt")
+            return lines
         } finally {
             c.disconnect()
         }
+    }
+
+    private fun gemini(texts: List<String>): List<String> {
+        val prompt = "These are OCR texts from one phone screen. Translate each from language '$source' " +
+            "to '$target', using the others as context and fixing obvious OCR mistakes. " +
+            "Reply only with a JSON array of ${texts.size} strings in the same order.\n" + JSONArray(texts)
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject()
+                .put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+        val json = post("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            body, "x-goog-api-key" to key)
+        val parts = json.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+        val answer = (0 until parts.length()).map { parts.getJSONObject(it) }
+            .filterNot { it.optBoolean("thought") }.joinToString("") { it.optString("text") }
+        val list = JSONArray(answer)
+        if (list.length() != texts.size) throw Exception("Gemini eksik yanıt verdi, tekrar dene")
+        return List(list.length()) { list.getString(it) }
     }
 
     private fun google(texts: List<String>): List<String> {
@@ -84,12 +119,13 @@ class Translator(private val engine: String, private val source: String,
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty(auth.first, auth.second)
             c.outputStream.use { it.write(body.toString().toByteArray()) }
-            if (c.responseCode != 200) throw Exception("Çeviri hatası ${c.responseCode}, anahtarı kontrol et")
+            if (c.responseCode != 200) throw Exception(if (c.responseCode == 429) "Sınır doldu, biraz bekle (429)"
+                else "Çeviri hatası ${c.responseCode}, anahtarı kontrol et")
             return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
         } finally {
             c.disconnect()
         }
     }
 
-    fun close() { pool.shutdown(); offline?.close() }
+    fun close() { if (offlineClient.isInitialized()) offlineClient.value.close() }
 }

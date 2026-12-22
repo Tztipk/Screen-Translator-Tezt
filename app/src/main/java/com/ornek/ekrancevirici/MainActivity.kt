@@ -17,6 +17,7 @@ class MainActivity : Activity() {
     private val targets = listOf("Türkçe" to "tr", "İngilizce" to "en", "Almanca" to "de",
         "Fransızca" to "fr", "İspanyolca" to "es")
     private val engines = listOf("Google (ücretsiz, anahtarsız)" to "gfree",
+        "Gemini (ücretsiz anahtar)" to "gemini",
         "Çevrimdışı (cihazda)" to "mlkit", "Google Cloud (anahtarlı)" to "google", "DeepL" to "deepl")
 
     private lateinit var source: Spinner
@@ -44,7 +45,7 @@ class MainActivity : Activity() {
         source = spinner("Ekrandaki dil", sources, "source")
         target = spinner("Çevrilecek dil", targets, "target")
         engine = spinner("Çeviri motoru", engines, "engine")
-        label("API anahtarı (yalnızca Google / DeepL için)")
+        label("API anahtarı (Gemini, Google Cloud veya DeepL için)")
         key = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(prefs.getString("key", ""))
